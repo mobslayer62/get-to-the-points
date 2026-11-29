@@ -1066,7 +1066,7 @@ ROLL_S = 0.01   # 1   -> S
 
 
 class GachaRulesTests(TestCase):
-    """Uses the 10 cards seeded by migration 0011 (2 S, 3 A+, 5 A)."""
+    """Uses the 15 cards seeded by migrations 0011 and 0014 (3 S, 5 A+, 7 A)."""
 
     def setUp(self):
         self.user = User.objects.create_user("gacharunner", password=STRONG_PASSWORD)
@@ -1084,7 +1084,7 @@ class GachaRulesTests(TestCase):
 
     def test_seeded_catalog_has_every_rarity(self):
         counts = {r: Card.objects.filter(rarity=r).count() for r in ["S", "A+", "A"]}
-        self.assertEqual(counts, {"S": 2, "A+": 3, "A": 5})
+        self.assertEqual(counts, {"S": 3, "A+": 5, "A": 7})
 
     def test_roll_rates_over_many_pulls(self):
         rng = random.Random(42)
@@ -1140,12 +1140,13 @@ class GachaRulesTests(TestCase):
         self.assertTrue(GachaPull.objects.get(user=self.user).was_pity)
 
     def test_pity_prefers_unowned_s(self):
-        first_s, second_s = Card.objects.filter(rarity="S").order_by("id")
-        UserCard.objects.create(user=self.user, card=first_s)
+        *owned_s, unowned_s = Card.objects.filter(rarity="S").order_by("id")
+        for card in owned_s:
+            UserCard.objects.create(user=self.user, card=card)
         self.activity.pulls_since_s = 49
         self.activity.save()
         results, _ = gacha.pull(self.user, 1, FixedRng([ROLL_A]))
-        self.assertEqual(results[0]["card_id"], second_s.id)
+        self.assertEqual(results[0]["card_id"], unowned_s.id)
         self.assertTrue(results[0]["is_new"])
 
     def test_pity_gives_any_s_when_all_owned(self):
@@ -1212,7 +1213,7 @@ class GachaApiTests(TestCase):
         self.assertEqual(res.data["ten_cost"], 180)
         self.assertTrue(res.data["can_ten"])
         self.assertEqual(res.data["pulls_until_pity"], 50)
-        self.assertEqual(len(res.data["pool"]["S"]), 2)
+        self.assertEqual(len(res.data["pool"]["S"]), 3)
 
     def test_pull_one(self):
         res = self.client.post("/api/gacha/pull/", {"count": 1}, format="json")
