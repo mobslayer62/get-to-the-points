@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Thrown when a request fails. [message] is safe to show to the player.
 class ApiException implements Exception {
@@ -31,6 +32,37 @@ class ApiService {
 
   static bool get isLoggedIn => _token != null;
 
+  // The login is saved on the phone, so the player stays logged in when
+  // Android closes the app in the background (or they reopen it later).
+  static const String _tokenKey = 'auth_token';
+  static const String _usernameKey = 'auth_username';
+
+  /// Call once at start-up: loads a saved login, if there is one.
+  static Future<void> restoreLogin() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      _token = prefs.getString(_tokenKey);
+      username = prefs.getString(_usernameKey);
+    } catch (_) {
+      // No saved login (or storage unavailable): start logged out.
+    }
+  }
+
+  static Future<void> _saveLogin() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      if (_token == null) {
+        await prefs.remove(_tokenKey);
+        await prefs.remove(_usernameKey);
+      } else {
+        await prefs.setString(_tokenKey, _token!);
+        if (username != null) await prefs.setString(_usernameKey, username!);
+      }
+    } catch (_) {
+      // Not fatal: the player just has to log in again next time.
+    }
+  }
+
   static Map<String, String> get _headers => {
         'Content-Type': 'application/json',
         if (_token != null) 'Authorization': 'Token $_token',
@@ -46,6 +78,7 @@ class ApiService {
         ));
     _token = data['token'] as String?;
     username = data['username'] as String?;
+    await _saveLogin();
   }
 
   static Future<void> register(String user, String password) async {
@@ -56,6 +89,7 @@ class ApiService {
         ));
     _token = data['token'] as String?;
     username = data['username'] as String?;
+    await _saveLogin();
   }
 
   static Future<void> logout() async {
@@ -69,6 +103,7 @@ class ApiService {
     }
     _token = null;
     username = null;
+    await _saveLogin();
   }
 
   // ----- Activity -----
@@ -173,6 +208,16 @@ class ApiService {
         ));
   }
 
+  // ----- One-time gifts -----
+
+  /// Claim a points gift offered by a screen ("capture" or "story").
+  static Future<Map<String, dynamic>> claimGift(String gift) {
+    return _send(() => http.post(
+          Uri.parse('$baseUrl/gifts/$gift/claim/'),
+          headers: _headers,
+        ));
+  }
+
   // ----- Levels and story -----
 
   /// Level summary + every level's cost and rewards (Level tab).
@@ -260,7 +305,9 @@ class ApiService {
     }
 
     if (res.statusCode == 401) {
+      // The saved login no longer works (logged out elsewhere, server reset).
       _token = null;
+      await _saveLogin();
       throw ApiException('Please log in again.', statusCode: 401);
     }
 

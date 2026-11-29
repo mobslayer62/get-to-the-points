@@ -3,6 +3,7 @@ import 'dart:async';
 import 'api_service.dart';
 import 'equip_cards_page.dart';
 import 'gps_distance.dart';
+import 'home_page.dart';
 import 'login_page.dart';
 import 'tutorial.dart';
 import 'package:flutter/material.dart';
@@ -13,7 +14,10 @@ import 'package:pedometer/pedometer.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:uuid/uuid.dart';
 
-void main() {
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  // Stay logged in between launches (the token is saved on the phone).
+  await ApiService.restoreLogin();
   runApp(const MyApp());
 }
 
@@ -35,7 +39,9 @@ class MyApp extends StatelessWidget {
           const TutorialOverlay(),
         ],
       ),
-      home: const LoginPage(),
+      // A saved login goes straight to the main menu. If the server no
+      // longer accepts it, the first request sends the player to log in.
+      home: ApiService.isLoggedIn ? const MainMenuPage() : const LoginPage(),
     );
   }
 }
@@ -55,6 +61,8 @@ class _LocationPageState extends State<LocationPage> {
 
   // GPS variables
   StreamSubscription<Position>? positionStream;
+  LocationSettings? gpsStreamSettings;
+  Timer? gpsRetryTimer;
 
   // Filters out GPS wobble (same rules as the server, see gps_distance.dart).
   DistanceFilter distanceFilter = DistanceFilter();
@@ -361,6 +369,13 @@ class _LocationPageState extends State<LocationPage> {
         throw Exception('Location permission denied.');
       }
 
+      // Android 13+: allow the "tracking" notification. It belongs to the
+      // service that keeps GPS running with the screen off. If the player
+      // says no, the run still works; the notification is just hidden.
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        await Permission.notification.request();
+      }
+
       // Tell the server the run is starting. This locks in the equipped
       // cards; the same id is used when the run is saved.
       if (mounted) {
@@ -388,11 +403,22 @@ class _LocationPageState extends State<LocationPage> {
         stepMessage = 'Step counter requires a mobile device';
       }
 
-      // Configure GPS settings
-      final LocationSettings locationSettings;
+      // Configure GPS settings.
+      // initialSettings: one position to start from; give up after 30 s.
+      // gpsStreamSettings: the whole run. On Android it runs as a foreground
+      // service (with a notification), so GPS and the step counter keep
+      // working while the screen is off. No time limit: a short GPS
+      // dropout (indoors, a tunnel) must not end the run.
+      final LocationSettings initialSettings;
 
       if (defaultTargetPlatform == TargetPlatform.android) {
-        locationSettings = AndroidSettings(
+        initialSettings = AndroidSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
+          forceLocationManager: true,
+          timeLimit: const Duration(seconds: 30),
+        );
+        gpsStreamSettings = AndroidSettings(
           accuracy: LocationAccuracy.best,
           distanceFilter: 0,
           intervalDuration: const Duration(seconds: 3),
@@ -400,15 +426,29 @@ class _LocationPageState extends State<LocationPage> {
           // Use Android's traditional LocationManager
           forceLocationManager: true,
 
-          // Report an error if no location arrives
-          // within 30 seconds.
-          timeLimit: const Duration(seconds: 30),
+          foregroundNotificationConfig: const ForegroundNotificationConfig(
+            notificationTitle: 'Get To The Points',
+            notificationText: 'Tracking your distance. Tap to open the app.',
+            notificationChannelName: 'Run tracking',
+            notificationIcon: AndroidResource(
+              name: 'ic_stat_tracking',
+              defType: 'drawable',
+            ),
+            color: Color(0xFF1F7A4D),
+            // Keep the CPU awake so GPS and step updates keep arriving.
+            enableWakeLock: true,
+            setOngoing: true,
+          ),
         );
       } else {
-        locationSettings = const LocationSettings(
+        initialSettings = const LocationSettings(
           accuracy: LocationAccuracy.best,
           distanceFilter: 0,
           timeLimit: Duration(seconds: 30),
+        );
+        gpsStreamSettings = const LocationSettings(
+          accuracy: LocationAccuracy.best,
+          distanceFilter: 0,
         );
       }
 
@@ -422,7 +462,7 @@ class _LocationPageState extends State<LocationPage> {
 
       Position initialPosition =
           await Geolocator.getCurrentPosition(
-        locationSettings: locationSettings,
+        locationSettings: initialSettings,
       );
 
       // Reset session values
@@ -444,9 +484,12 @@ class _LocationPageState extends State<LocationPage> {
         displayTimer = Timer.periodic(
           const Duration(seconds: 1),
           (timer) {
-            if (mounted && isTracking) {
+            // Worked out from the start time, so it stays right even if
+            // the phone paused this timer while the screen was off.
+            final start = runStartTime;
+            if (mounted && isTracking && start != null) {
               setState(() {
-                elapsedSeconds++;
+                elapsedSeconds = DateTime.now().difference(start).inSeconds;
               });
             }
           },
@@ -495,83 +538,7 @@ class _LocationPageState extends State<LocationPage> {
       );
 
       // Listen to continuous GPS updates
-      positionStream = Geolocator.getPositionStream(
-        locationSettings: locationSettings,
-      ).listen(
-        (Position currentPosition) {
-          // A location update has arrived
-          gpsUpdateCount++;
-
-          // Stop watchdog after first update
-          gpsWatchdogTimer?.cancel();
-          gpsWatchdogTimer = null;
-
-          print(
-            'GPS UPDATE: ${currentPosition.latitude}, '
-            '${currentPosition.longitude}',
-          );
-
-          print(
-            'GPS ACCURACY: ${currentPosition.accuracy} meters',
-          );
-
-          // Every reading is kept for the server, which filters them itself.
-          recordPoint(currentPosition, stepAvailable);
-
-          // Check GPS accuracy
-          if (currentPosition.accuracy > DistanceFilter.maxAccuracy) {
-            if (mounted) {
-              setState(() {
-                gpsDebugMessage =
-                    'GPS SIGNAL WEAK\n'
-                    'Accuracy: ${currentPosition.accuracy.toStringAsFixed(1)} m\n'
-                    'Updates: $gpsUpdateCount\n'
-                    'Reading rejected';
-              });
-            }
-
-            return;
-          }
-
-          // Update phone display
-          if (mounted) {
-            setState(() {
-              gpsDebugMessage =
-                  'GPS SIGNAL OK\n'
-                  'Accuracy: ${currentPosition.accuracy.toStringAsFixed(1)} m\n'
-                  'Updates: $gpsUpdateCount\n'
-                  'Distance: ${totalDistance.toStringAsFixed(1)} m';
-            });
-          }
-        },
-        onError: (error) {
-          gpsWatchdogTimer?.cancel();
-          gpsWatchdogTimer = null;
-
-          if (mounted) {
-            setState(() {
-              gpsDebugMessage =
-                  'GPS STREAM ERROR:\n$error';
-
-              statusMessage = 'GPS tracking error: $error';
-            });
-          }
-        },
-        onDone: () {
-          gpsWatchdogTimer?.cancel();
-          gpsWatchdogTimer = null;
-
-          if (mounted &&
-              isTracking &&
-              !gpsDebugMessage.startsWith('GPS STREAM ERROR')) {
-            setState(() {
-              gpsDebugMessage =
-                  'GPS STREAM CLOSED\n'
-                  'Updates received: $gpsUpdateCount';
-            });
-          }
-        },
-      );
+      attachGpsStream(stepAvailable);
     } catch (e) {
       gpsWatchdogTimer?.cancel();
       gpsWatchdogTimer = null;
@@ -591,6 +558,104 @@ class _LocationPageState extends State<LocationPage> {
       }
       tutorial.report('run_failed');
     }
+  }
+
+  /// Starts (or restarts) the GPS stream for the current run.
+  void attachGpsStream(bool stepAvailable) {
+    final settings = gpsStreamSettings;
+    if (settings == null || !isTracking) return;
+    positionStream?.cancel();
+    positionStream = Geolocator.getPositionStream(
+      locationSettings: settings,
+    ).listen(
+      (Position currentPosition) {
+        // A location update has arrived
+        gpsUpdateCount++;
+
+        // Stop watchdog after first update
+        gpsWatchdogTimer?.cancel();
+        gpsWatchdogTimer = null;
+
+        print(
+          'GPS UPDATE: ${currentPosition.latitude}, '
+          '${currentPosition.longitude}',
+        );
+
+        print(
+          'GPS ACCURACY: ${currentPosition.accuracy} meters',
+        );
+
+        // Every reading is kept for the server, which filters them itself.
+        recordPoint(currentPosition, stepAvailable);
+
+        // Check GPS accuracy
+        if (currentPosition.accuracy > DistanceFilter.maxAccuracy) {
+          if (mounted) {
+            setState(() {
+              gpsDebugMessage =
+                  'GPS SIGNAL WEAK\n'
+                  'Accuracy: ${currentPosition.accuracy.toStringAsFixed(1)} m\n'
+                  'Updates: $gpsUpdateCount\n'
+                  'Reading rejected';
+            });
+          }
+
+          return;
+        }
+
+        // Update phone display
+        if (mounted) {
+          setState(() {
+            gpsDebugMessage =
+                'GPS SIGNAL OK\n'
+                'Accuracy: ${currentPosition.accuracy.toStringAsFixed(1)} m\n'
+                'Updates: $gpsUpdateCount\n'
+                'Distance: ${totalDistance.toStringAsFixed(1)} m';
+          });
+        }
+      },
+      onError: (error) {
+        gpsWatchdogTimer?.cancel();
+        gpsWatchdogTimer = null;
+
+        // Don't end the run: GPS often drops out for a moment (indoors,
+        // under a roof). Reconnect after a few seconds and keep going.
+        if (mounted && isTracking) {
+          setState(() {
+            gpsDebugMessage =
+                'GPS SIGNAL LOST\n$error\n'
+                'Reconnecting...';
+          });
+          scheduleGpsRetry(stepAvailable);
+        }
+      },
+      onDone: () {
+        gpsWatchdogTimer?.cancel();
+        gpsWatchdogTimer = null;
+
+        // The stream ended by itself mid-run: reconnect.
+        if (isTracking) scheduleGpsRetry(stepAvailable);
+
+        if (mounted &&
+            isTracking &&
+            !gpsDebugMessage.startsWith('GPS SIGNAL LOST')) {
+          setState(() {
+            gpsDebugMessage =
+                'GPS STREAM CLOSED\n'
+                'Updates received: $gpsUpdateCount';
+          });
+        }
+      },
+    );
+  }
+
+  /// Reconnects the GPS stream in 5 seconds if the run is still going.
+  void scheduleGpsRetry(bool stepAvailable) {
+    gpsRetryTimer?.cancel();
+    gpsRetryTimer = Timer(const Duration(seconds: 5), () {
+      gpsRetryTimer = null;
+      if (isTracking) attachGpsStream(stepAvailable);
+    });
   }
 
   /// Saves one GPS reading to the track and updates the live distance.
@@ -620,6 +685,8 @@ class _LocationPageState extends State<LocationPage> {
     // Cancel watchdog
     gpsWatchdogTimer?.cancel();
     gpsWatchdogTimer = null;
+    gpsRetryTimer?.cancel();
+    gpsRetryTimer = null;
 
     await positionStream?.cancel();
     await stepStream?.cancel();
@@ -726,6 +793,7 @@ class _LocationPageState extends State<LocationPage> {
     tutorial.removeListener(onTutorialChanged);
     displayTimer?.cancel();
     gpsWatchdogTimer?.cancel();
+    gpsRetryTimer?.cancel();
     positionStream?.cancel();
     stepStream?.cancel();
 

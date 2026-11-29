@@ -257,6 +257,32 @@ class SessionStart(models.Model):
         return f"{self.user.username} started {self.started_at:%Y-%m-%d %H:%M}"
 
 
+class GiftClaim(models.Model):
+    """
+    A one-time points gift a player has claimed (see gifts.py), e.g. the
+    testing gift shown the first time they open Capture. One row per player
+    per gift, so a gift can never be claimed twice. Delete the row in the
+    admin to let a player claim it again.
+    """
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="gift_claims"
+    )
+    gift = models.CharField(max_length=30)
+    points = models.PositiveIntegerField()
+    claimed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=["user", "gift"], name="one_claim_per_gift"),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username}: {self.gift} (+{self.points})"
+
+
 # ----- Keep loadouts valid -----
 
 from django.db.models.signals import post_delete, pre_delete  # noqa: E402

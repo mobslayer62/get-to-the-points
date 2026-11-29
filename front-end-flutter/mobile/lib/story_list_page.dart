@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'api_service.dart';
 import 'tutorial.dart';
+import 'gift_dialog.dart';
 import 'level_widgets.dart';
 import 'login_page.dart';
 import 'story_reader_page.dart';
@@ -21,6 +22,7 @@ class _StoryListPageState extends State<StoryListPage> {
   List<dynamic>? _chapters;
   String? _error;
   bool _levelingUp = false;
+  bool _giftChecked = false;
 
   @override
   void initState() {
@@ -38,6 +40,11 @@ class _StoryListPageState extends State<StoryListPage> {
         _chapters = data['chapters'] as List<dynamic>? ?? [];
         _error = null;
       });
+      // One-time testing gift on the first visit (backend/Database/gifts.py).
+      if (!_giftChecked) {
+        _giftChecked = true;
+        if (await showGiftIfAny(context, data['gift'])) await _load();
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.statusCode == 401) {
