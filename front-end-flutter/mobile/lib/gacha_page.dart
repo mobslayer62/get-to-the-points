@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'api_service.dart';
 import 'tutorial.dart';
 import 'equip_cards_page.dart' show rarityColor;
+import 'gift_dialog.dart';
 import 'gacha_results_page.dart';
 import 'login_page.dart';
 
@@ -21,6 +22,7 @@ class _GachaPageState extends State<GachaPage> {
   Map<String, dynamic>? _info;
   String? _error;
   bool _pulling = false;
+  bool _giftChecked = false;
 
   @override
   void initState() {
@@ -37,6 +39,11 @@ class _GachaPageState extends State<GachaPage> {
         _info = info;
         _error = null;
       });
+      // One-time testing gift on the first visit (backend/Database/gifts.py).
+      if (!_giftChecked) {
+        _giftChecked = true;
+        if (await showGiftIfAny(context, info['gift'])) await _load();
+      }
     } on ApiException catch (e) {
       if (!mounted) return;
       if (e.statusCode == 401) {

@@ -422,12 +422,15 @@ class StoryListView(APIView):
     permission_classes = [IsAuthenticated]
 
     def get(self, request):
+        from .gifts import gift_for
         from .progression import level_summary, story_overview
 
         activity, chapters = story_overview(request.user)
         return Response({
             "level": level_summary(activity),
             "chapters": chapters,
+            # one-time testing gift, null once claimed (gifts.py)
+            "gift": gift_for(request.user, "story"),
         })
 
 
@@ -483,9 +486,13 @@ class GachaInfoView(APIView):
 
     def get(self, request):
         from .gacha import gacha_info
+        from .gifts import gift_for
         from .progression import get_activity
 
-        return Response(gacha_info(get_activity(request.user)))
+        info = gacha_info(get_activity(request.user))
+        # one-time testing gift, null once claimed (gifts.py)
+        info["gift"] = gift_for(request.user, "capture")
+        return Response(info)
 
 
 class GachaPullView(APIView):
@@ -534,6 +541,24 @@ class TutorialRunBonusView(APIView):
         from .onboarding import claim_tutorial_run_bonus
 
         awarded, activity = claim_tutorial_run_bonus(request.user)
+        return Response({
+            "awarded": awarded,
+            "total_points": activity.total_points,
+        })
+
+
+class GiftClaimView(APIView):
+    """POST: claim a one-time points gift ("capture" or "story", see gifts.py)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, gift):
+        from .gifts import GiftError, claim_gift
+
+        try:
+            awarded, activity = claim_gift(request.user, gift)
+        except GiftError as e:
+            return Response({"error": str(e)}, status=status.HTTP_404_NOT_FOUND)
         return Response({
             "awarded": awarded,
             "total_points": activity.total_points,

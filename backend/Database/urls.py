@@ -23,6 +23,7 @@ from .views import (
     GachaPullView,
     TutorialView,
     TutorialRunBonusView,
+    GiftClaimView,
 )
 
 router = routers.DefaultRouter()
@@ -50,4 +51,5 @@ urlpatterns = [
     path("gacha/pull/", GachaPullView.as_view(), name="gacha-pull"),
     path("tutorial/", TutorialView.as_view(), name="tutorial"),
     path("tutorial/run-bonus/", TutorialRunBonusView.as_view(), name="tutorial-run-bonus"),
+    path("gifts/<slug:gift>/claim/", GiftClaimView.as_view(), name="gift-claim"),
 ]

@@ -1,8 +1,8 @@
 from django.contrib import admin
 
 from .models import (
-    Card, EquippedCard, GachaPull, SessionStart, StoryProgress, UserActivity,
-    UserCard, WalkingSession,
+    Card, EquippedCard, GachaPull, GiftClaim, SessionStart, StoryProgress,
+    UserActivity, UserCard, WalkingSession,
 )
 
 
@@ -73,3 +73,12 @@ class GachaPullAdmin(admin.ModelAdmin):
     list_display = ["user", "card", "rarity", "was_pity", "pulled_at"]
     list_filter = ["rarity", "was_pity"]
     search_fields = ["user__username", "card__name"]
+
+
+@admin.register(GiftClaim)
+class GiftClaimAdmin(admin.ModelAdmin):
+    """Delete a row here to let that player claim the gift again."""
+    list_display = ["user", "gift", "points", "claimed_at"]
+    list_filter = ["gift"]
+    search_fields = ["user__username"]
+    readonly_fields = ["claimed_at"]

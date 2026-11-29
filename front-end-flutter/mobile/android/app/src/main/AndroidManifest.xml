@@ -16,6 +16,8 @@
     <!-- Background tracking service -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
+    <!-- Keeps the CPU awake during a run so GPS and step updates keep arriving -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
 
     <!-- Android 13+ notifications -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />

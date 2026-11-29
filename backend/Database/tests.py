@@ -13,13 +13,14 @@ import random
 
 from . import gacha
 from .models import (
-    Card, EquippedCard, GachaPull, SessionStart, StoryProgress, UserActivity,
-    UserCard, WalkingSession,
+    Card, EquippedCard, GachaPull, GiftClaim, SessionStart, StoryProgress,
+    UserActivity, UserCard, WalkingSession,
 )
 from .progression import LEVEL_UP_COSTS, MAX_LEVEL, level_up_cost
 from .story_data import CHAPTERS, CHARACTERS
 from .story_script import ScriptError, parse_script
 from .gps_distance import DistanceFilter, raw_distance, track_distance
+from . import gifts
 from .utils import (
     add_card_to_storage,
     calculate_card_bonuses,
@@ -1459,3 +1460,79 @@ class GpsDistanceTests(SimpleTestCase):
 
     def test_empty_track(self):
         self.assertEqual(track_distance([]), 0)
+
+
+class GiftTests(TestCase):
+    """The one-time testing gifts shown on the Capture and Story screens."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("gifted", password=STRONG_PASSWORD)
+        token = Token.objects.create(user=self.user)
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        UserActivity.objects.create(user=self.user, total_points=40)
+
+    def points(self):
+        return UserActivity.objects.get(user=self.user).total_points
+
+    def test_amounts_follow_the_game_rules(self):
+        self.assertEqual(gifts.CAPTURE_GIFT_POINTS, 900)    # 5 x10 captures = pity
+        self.assertEqual(gifts.STORY_GIFT_POINTS, 1150)     # level 1 -> 5
+
+    def test_capture_screen_offers_the_gift(self):
+        gift = self.client.get("/api/gacha/").data["gift"]
+        self.assertEqual(gift["id"], "capture")
+        self.assertEqual(gift["points"], 900)
+        self.assertIn("900 points", gift["message"])
+
+    def test_story_screen_offers_the_gift(self):
+        gift = self.client.get("/api/story/").data["gift"]
+        self.assertEqual(gift["id"], "story")
+        self.assertEqual(gift["points"], 1150)
+
+    def test_claim_once(self):
+        res = self.client.post("/api/gifts/capture/claim/")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data["awarded"], 900)
+        self.assertEqual(res.data["total_points"], 940)
+        # a second tap gives nothing and the screen stops offering it
+        res = self.client.post("/api/gifts/capture/claim/")
+        self.assertEqual(res.data["awarded"], 0)
+        self.assertEqual(self.points(), 940)
+        self.assertIsNone(self.client.get("/api/gacha/").data["gift"])
+        self.assertEqual(GiftClaim.objects.filter(user=self.user).count(), 1)
+
+    def test_gifts_are_separate(self):
+        self.client.post("/api/gifts/capture/claim/")
+        self.assertIsNotNone(self.client.get("/api/story/").data["gift"])
+        res = self.client.post("/api/gifts/story/claim/")
+        self.assertEqual(res.data["awarded"], 1150)
+        self.assertEqual(self.points(), 40 + 900 + 1150)
+
+    def test_story_gift_unlocks_every_chapter(self):
+        self.client.post("/api/gifts/story/claim/")
+        for _ in range(4):
+            self.assertEqual(self.client.post("/api/level/up/").status_code, 200)
+        chapters = self.client.get("/api/story/").data["chapters"]
+        self.assertTrue(all(c["unlocked"] for c in chapters))
+        self.assertEqual(self.points(), 40)
+
+    def test_unknown_gift(self):
+        res = self.client.post("/api/gifts/free-money/claim/")
+        self.assertEqual(res.status_code, 404)
+        self.assertEqual(self.points(), 40)
+
+    def test_switched_off(self):
+        gifts.GIFTS_ENABLED = False
+        try:
+            self.assertIsNone(self.client.get("/api/gacha/").data["gift"])
+            self.assertIsNone(self.client.get("/api/story/").data["gift"])
+            res = self.client.post("/api/gifts/capture/claim/")
+            self.assertEqual(res.status_code, 404)
+            self.assertEqual(self.points(), 40)
+        finally:
+            gifts.GIFTS_ENABLED = True
+
+    def test_needs_login(self):
+        res = APIClient().post("/api/gifts/capture/claim/")
+        self.assertEqual(res.status_code, 401)
