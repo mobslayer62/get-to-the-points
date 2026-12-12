@@ -283,6 +283,36 @@ class GiftClaim(models.Model):
         return f"{self.user.username}: {self.gift} (+{self.points})"
 
 
+class QuestClaim(models.Model):
+    """
+    A daily or weekly quest (or a period's completion bonus) a player has
+    claimed, see quests.py. One row per player, quest and period, so a
+    quest's points can only be collected once per day / week.
+    """
+
+    user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="quest_claims"
+    )
+    quest_id = models.CharField(max_length=40)
+    # "2026-12-12" for daily quests, "2026-W50" for weekly ones
+    period_key = models.CharField(max_length=10)
+    points = models.PositiveIntegerField()
+    claimed_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["user", "quest_id", "period_key"],
+                name="one_claim_per_quest_period",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username}: {self.quest_id} {self.period_key} (+{self.points})"
+
+
 # ----- Keep loadouts valid -----
 
 from django.db.models.signals import post_delete, pre_delete  # noqa: E402

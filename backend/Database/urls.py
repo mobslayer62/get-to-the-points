@@ -24,6 +24,8 @@ from .views import (
     TutorialView,
     TutorialRunBonusView,
     GiftClaimView,
+    QuestListView,
+    QuestClaimView,
 )
 
 router = routers.DefaultRouter()
@@ -52,4 +54,6 @@ urlpatterns = [
     path("tutorial/", TutorialView.as_view(), name="tutorial"),
     path("tutorial/run-bonus/", TutorialRunBonusView.as_view(), name="tutorial-run-bonus"),
     path("gifts/<slug:gift>/claim/", GiftClaimView.as_view(), name="gift-claim"),
+    path("quests/", QuestListView.as_view(), name="quests"),
+    path("quests/<slug:quest_id>/claim/", QuestClaimView.as_view(), name="quest-claim"),
 ]

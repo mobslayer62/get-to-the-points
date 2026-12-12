@@ -13,14 +13,14 @@ import random
 
 from . import gacha
 from .models import (
-    Card, EquippedCard, GachaPull, GiftClaim, SessionStart, StoryProgress,
+    Card, EquippedCard, GachaPull, GiftClaim, QuestClaim, SessionStart, StoryProgress,
     UserActivity, UserCard, WalkingSession,
 )
 from .progression import LEVEL_UP_COSTS, MAX_LEVEL, level_up_cost
 from .story_data import CHAPTERS, CHARACTERS
 from .story_script import ScriptError, parse_script
 from .gps_distance import DistanceFilter, raw_distance, track_distance
-from . import gifts
+from . import gifts, quests
 from .utils import (
     add_card_to_storage,
     calculate_card_bonuses,
@@ -1536,3 +1536,149 @@ class GiftTests(TestCase):
     def test_needs_login(self):
         res = APIClient().post("/api/gifts/capture/claim/")
         self.assertEqual(res.status_code, 401)
+
+
+class QuestTests(TestCase):
+    """Daily and weekly quests (quests.py)."""
+
+    def setUp(self):
+        self.user = User.objects.create_user("quester", password=STRONG_PASSWORD)
+        token = Token.objects.create(user=self.user)
+        self.client = APIClient()
+        self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
+        UserActivity.objects.create(user=self.user, total_points=0)
+        self.card = Card.objects.create(name="Quest card", rarity="A")
+
+    def points(self):
+        return UserActivity.objects.get(user=self.user).total_points
+
+    def walk(self, meters, seconds):
+        return WalkingSession.objects.create(
+            user=self.user, distance=Decimal(meters), duration_seconds=seconds
+        )
+
+    def finish_everything(self):
+        """Enough walks, runs and captures to finish any quest in the pools."""
+        for _ in range(5):
+            self.walk(5000, 3600)      # 1.4 m/s: a walk
+            self.walk(5000, 1200)      # 4.2 m/s: a run
+        GachaPull.objects.bulk_create(
+            GachaPull(user=self.user, card=self.card, rarity="A") for _ in range(20)
+        )
+
+    def test_every_period_mixes_walking_running_and_capture(self):
+        data = self.client.get("/api/quests/").data
+        for period in ("daily", "weekly"):
+            kinds = [q["kind"] for q in data[period]["quests"]]
+            self.assertEqual(kinds.count("walk"), 2)
+            self.assertEqual(kinds.count("run"), 2)
+            self.assertEqual(kinds.count("capture"), 1)
+            self.assertTrue(all(q["reward"] > 0 for q in data[period]["quests"]))
+            self.assertGreater(data[period]["bonus"]["reward"], 0)
+
+    def test_quests_stay_the_same_within_a_period(self):
+        first = self.client.get("/api/quests/").data
+        second = self.client.get("/api/quests/").data
+        self.assertEqual(
+            [q["id"] for q in first["daily"]["quests"]],
+            [q["id"] for q in second["daily"]["quests"]],
+        )
+
+    def test_quests_change_between_days(self):
+        days = {
+            tuple(q["id"] for q in quests.quests_for(self.user, quests.DAILY, f"2026-12-{d:02d}"))
+            for d in range(1, 15)
+        }
+        self.assertGreater(len(days), 1)
+
+    def test_walks_and_runs_count_separately(self):
+        self.walk(1000, 900)           # 1.1 m/s: a walk
+        values = quests._progress_values(
+            self.user, *quests.period_bounds(quests.DAILY)[1:]
+        )
+        self.assertEqual(values["walk_distance"], 1000)
+        self.assertEqual(values["walk_sessions"], 1)
+        self.assertEqual(values["run_distance"], 0)
+        self.assertEqual(values["run_sessions"], 0)
+
+    def test_short_sessions_dont_count(self):
+        # start/stop on the spot, and a tiny sprint, can't finish quests
+        self.walk(0, 0)
+        self.walk(0, 1800)
+        self.walk(50, 5)
+        self.walk(199, 3000)
+        values = quests._progress_values(
+            self.user, *quests.period_bounds(quests.DAILY)[1:]
+        )
+        for metric in ("walk_sessions", "run_sessions", "walk_duration",
+                       "run_duration", "walk_distance", "run_distance"):
+            self.assertEqual(values[metric], 0, metric)
+        # 200 m is enough
+        self.walk(200, 150)
+        values = quests._progress_values(
+            self.user, *quests.period_bounds(quests.DAILY)[1:]
+        )
+        self.assertEqual(values["walk_sessions"], 1)
+
+    def test_old_runs_dont_count(self):
+        session = self.walk(5000, 3600)
+        WalkingSession.objects.filter(pk=session.pk).update(
+            created_at=timezone.now() - timedelta(days=8)
+        )
+        data = self.client.get("/api/quests/").data
+        self.assertEqual(data["claimable"], 0)
+
+    def test_cannot_claim_unfinished_quest(self):
+        quest_id = self.client.get("/api/quests/").data["daily"]["quests"][0]["id"]
+        res = self.client.post(f"/api/quests/{quest_id}/claim/")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(self.points(), 0)
+
+    def test_claim_every_quest_and_bonus_once(self):
+        self.finish_everything()
+        data = self.client.get("/api/quests/").data
+        self.assertEqual(data["claimable"], 12)   # 5 + 5 quests, 2 bonuses
+
+        expected = 0
+        for period in ("daily", "weekly"):
+            for quest in data[period]["quests"] + [data[period]["bonus"]]:
+                res = self.client.post(f"/api/quests/{quest['id']}/claim/")
+                self.assertEqual(res.status_code, 200, res.data)
+                self.assertEqual(res.data["awarded"], quest["reward"])
+                expected += quest["reward"]
+                # a second claim is refused
+                again = self.client.post(f"/api/quests/{quest['id']}/claim/")
+                self.assertEqual(again.status_code, 400)
+
+        self.assertEqual(self.points(), expected)
+        self.assertEqual(self.client.get("/api/quests/").data["claimable"], 0)
+
+    def test_bonus_needs_every_quest(self):
+        res = self.client.post("/api/quests/daily_all/claim/")
+        self.assertEqual(res.status_code, 400)
+
+    def test_quest_not_in_todays_set(self):
+        mine = {q["id"] for q in self.client.get("/api/quests/").data["daily"]["quests"]}
+        other = next(q["id"] for q in quests.POOLS["daily"]["walk"] if q["id"] not in mine)
+        self.finish_everything()
+        res = self.client.post(f"/api/quests/{other}/claim/")
+        self.assertEqual(res.status_code, 400)
+        self.assertEqual(self.client.post("/api/quests/nope/claim/").status_code, 400)
+        self.assertEqual(self.points(), 0)
+
+    def test_claims_reset_next_period(self):
+        self.finish_everything()
+        quest_id = self.client.get("/api/quests/").data["daily"]["quests"][0]["id"]
+        quests.claim_quest(self.user, quest_id)
+        tomorrow = timezone.now() + timedelta(days=1)
+        key = quests.period_bounds(quests.DAILY, tomorrow)[0]
+        self.assertFalse(
+            QuestClaim.objects.filter(user=self.user, period_key=key).exists()
+        )
+
+    def test_home_shows_claimable_quests(self):
+        self.finish_everything()
+        self.assertEqual(self.client.get("/api/home/").data["quests"]["claimable"], 12)
+
+    def test_needs_login(self):
+        self.assertEqual(APIClient().get("/api/quests/").status_code, 401)
