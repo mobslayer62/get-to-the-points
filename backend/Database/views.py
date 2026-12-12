@@ -563,3 +563,35 @@ class GiftClaimView(APIView):
             "awarded": awarded,
             "total_points": activity.total_points,
         })
+
+
+# ----- Quests -----
+
+class QuestListView(APIView):
+    """GET today's and this week's quests with progress (see quests.py)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .quests import quests_overview
+
+        return Response(quests_overview(request.user))
+
+
+class QuestClaimView(APIView):
+    """POST: collect a finished quest's points (or a completion bonus)."""
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request, quest_id):
+        from .quests import QuestError, claim_quest, quests_overview
+
+        try:
+            awarded, activity = claim_quest(request.user, quest_id)
+        except QuestError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "awarded": awarded,
+            "total_points": activity.total_points,
+            "quests": quests_overview(request.user),
+        })

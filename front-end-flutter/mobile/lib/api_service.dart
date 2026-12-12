@@ -218,6 +218,26 @@ class ApiService {
         ));
   }
 
+  // ----- Quests -----
+
+  /// Today's and this week's quests with progress, plus how many rewards
+  /// are ready to claim.
+  static Future<Map<String, dynamic>> getQuests() {
+    return _send(() => http.get(
+          Uri.parse('$baseUrl/quests/'),
+          headers: _headers,
+        ));
+  }
+
+  /// Claim a finished quest (or "daily_all" / "weekly_all"). The response
+  /// has the points awarded and the refreshed quest list.
+  static Future<Map<String, dynamic>> claimQuest(String questId) {
+    return _send(() => http.post(
+          Uri.parse('$baseUrl/quests/$questId/claim/'),
+          headers: _headers,
+        ));
+  }
+
   // ----- Levels and story -----
 
   /// Level summary + every level's cost and rewards (Level tab).

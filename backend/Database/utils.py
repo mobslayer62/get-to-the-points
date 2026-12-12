@@ -238,6 +238,7 @@ def build_home_summary(user):
     from .models import Card, UserCard, WalkingSession
     from .gacha import PITY_PULLS as PITY_PULLS_FOR_HOME
     from .progression import level_summary, story_overview
+    from .quests import quests_overview
 
     activity, chapters = story_overview(user)
     sessions = WalkingSession.objects.filter(user=user).order_by("-created_at", "-id")
@@ -266,6 +267,9 @@ def build_home_summary(user):
             "pulls_until_pity": max(
                 PITY_PULLS_FOR_HOME - activity.pulls_since_s, 1
             ),
+        },
+        "quests": {
+            "claimable": quests_overview(user)["claimable"],
         },
         "story": {
             "unlocked": sum(c["unlocked"] for c in chapters),

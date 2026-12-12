@@ -1,7 +1,8 @@
 from django.contrib import admin
 
 from .models import (
-    Card, EquippedCard, GachaPull, GiftClaim, SessionStart, StoryProgress,
+    Card, EquippedCard, GachaPull, GiftClaim, QuestClaim, SessionStart,
+    StoryProgress,
     UserActivity, UserCard, WalkingSession,
 )
 
@@ -82,3 +83,10 @@ class GiftClaimAdmin(admin.ModelAdmin):
     list_filter = ["gift"]
     search_fields = ["user__username"]
     readonly_fields = ["claimed_at"]
+
+
+@admin.register(QuestClaim)
+class QuestClaimAdmin(admin.ModelAdmin):
+    list_display = ("user", "quest_id", "period_key", "points", "claimed_at")
+    list_filter = ("period_key", "user")
+    search_fields = ("user__username", "quest_id")

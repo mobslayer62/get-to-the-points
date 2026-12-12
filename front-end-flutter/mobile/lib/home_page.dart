@@ -10,6 +10,7 @@ import 'level_page.dart';
 import 'login_page.dart';
 import 'main.dart';
 import 'profile_page.dart';
+import 'quests_page.dart';
 import 'story_list_page.dart';
 import 'tutorial.dart';
 
@@ -125,6 +126,10 @@ class _MainMenuPageState extends State<MainMenuPage> {
     if (gacha == null) return '...';
     return 'S within ${gacha['pulls_until_pity']} captures';
   }
+
+  /// Finished quests whose points haven't been collected yet.
+  int get _questsClaimable =>
+      (_home?['quests'] as Map<String, dynamic>?)?['claimable'] as int? ?? 0;
 
   String get _cardsSubtitle {
     final cards = _home?['cards'] as Map<String, dynamic>?;
@@ -353,16 +358,24 @@ class _MainMenuPageState extends State<MainMenuPage> {
             case 1:
               _comingSoon('Party', Icons.groups);
             case 2:
-              _comingSoon('Quests', Icons.explore);
+              _open(const QuestsPage());
             case 3:
               _open(const ProfilePage());
           }
         },
-        destinations: const [
-          NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-          NavigationDestination(icon: Icon(Icons.groups), label: 'Party'),
-          NavigationDestination(icon: Icon(Icons.explore), label: 'Quests'),
-          NavigationDestination(icon: Icon(Icons.settings), label: 'Settings'),
+        destinations: [
+          const NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
+          const NavigationDestination(icon: Icon(Icons.groups), label: 'Party'),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _questsClaimable > 0,
+              label: Text('$_questsClaimable'),
+              child: const Icon(Icons.explore),
+            ),
+            label: 'Quests',
+          ),
+          const NavigationDestination(
+              icon: Icon(Icons.settings), label: 'Settings'),
         ],
       ),
     );
