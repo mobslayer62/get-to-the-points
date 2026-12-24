@@ -3,6 +3,7 @@ import uuid
 from datetime import timedelta
 from decimal import Decimal
 
+from django.conf import settings
 from django.contrib.auth.models import User
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
@@ -125,6 +126,49 @@ class AuthApiTests(TestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
         self.assertEqual(self.client.post("/api/logout/").status_code, 204)
         self.assertEqual(self.client.get("/api/player-stats/").status_code, 401)
+
+
+class AccountsArePrivateTests(TestCase):
+    """A player can't see or change other accounts, or any group."""
+
+    def setUp(self):
+        self.player = User.objects.create_user("player")
+        self.other = User.objects.create_user("other", email="other@example.com")
+        self.group = self.other.groups.create(name="Testers")
+        self.client = APIClient()
+        self.client.force_authenticate(self.player)
+
+    def assert_blocked(self, path, data):
+        for method in ("get", "post", "put", "patch", "delete"):
+            with self.subTest(method=method, path=path):
+                res = getattr(self.client, method)(path, data, format="json")
+                self.assertIn(res.status_code, (403, 404))
+
+    def test_users_endpoint_is_blocked(self):
+        data = {"username": "hacked", "email": "hacked@example.com", "groups": []}
+        for user in (self.other, self.player):
+            self.assert_blocked(f"/api/users/{user.id}/", data)
+        self.assert_blocked("/api/users/", data)
+
+        self.assertEqual(
+            set(User.objects.values_list("username", "email")),
+            {("player", ""), ("other", "other@example.com")},
+        )
+        self.assertEqual(self.other.groups.count(), 1)
+
+    def test_groups_endpoint_is_blocked(self):
+        data = {"name": "hacked"}
+        self.assert_blocked(f"/api/groups/{self.group.id}/", data)
+        self.assert_blocked("/api/groups/", data)
+
+        groups = type(self.group).objects.values_list("name", flat=True)
+        self.assertEqual(list(groups), ["Testers"])
+
+    def test_api_root_still_works_after_login(self):
+        # /api-auth/login/ redirects to LOGIN_REDIRECT_URL
+        res = self.client.get(settings.LOGIN_REDIRECT_URL)
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.data, {})
 
 
 class FinishSessionApiTests(TestCase):

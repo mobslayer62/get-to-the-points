@@ -1,6 +1,6 @@
 from decimal import ROUND_DOWN, Decimal
 
-from django.contrib.auth.models import Group, User
+from django.contrib.auth.models import User
 from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from rest_framework import serializers
@@ -8,18 +8,6 @@ from rest_framework import serializers
 from .models import EquippedCard, UserActivity, UserCard, WalkingSession
 from .gps_distance import MAX_POINTS, track_distance
 from .utils import find_session_problem
-
-
-class UserSerializer(serializers.HyperlinkedModelSerializer):
-    class Meta:
-        model = User
-        fields = ["url", "username", "email", "groups"]
-
-
-class GroupSerializer(serializers.HyperlinkedModelSerializer):
-    class Meta:
-        model = Group
-        fields = ["url", "name"]
 
 
 # ----- Accounts -----
