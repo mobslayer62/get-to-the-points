@@ -2,8 +2,10 @@ import math
 import uuid
 from datetime import timedelta
 from decimal import Decimal
+from unittest import mock
 
 from django.contrib.auth.models import User
+from django.db import IntegrityError, transaction
 from django.test import SimpleTestCase, TestCase
 from django.utils import timezone
 from rest_framework.authtoken.models import Token
@@ -13,14 +15,15 @@ import random
 
 from . import gacha
 from .models import (
-    Card, EquippedCard, GachaPull, GiftClaim, QuestClaim, SessionStart, StoryProgress,
-    UserActivity, UserCard, WalkingSession,
+    Card, EquippedCard, Friendship, GachaPull, GiftClaim, Party, PartyInvite,
+    PartyMember, QuestClaim, SessionStart, StoryProgress, UserActivity, UserCard,
+    WalkingSession,
 )
 from .progression import LEVEL_UP_COSTS, MAX_LEVEL, level_up_cost
 from .story_data import CHAPTERS, CHARACTERS
 from .story_script import ScriptError, parse_script
 from .gps_distance import DistanceFilter, raw_distance, track_distance
-from . import gifts, quests
+from . import gifts, parties, quests
 from .utils import (
     add_card_to_storage,
     calculate_card_bonuses,
@@ -1682,3 +1685,418 @@ class QuestTests(TestCase):
 
     def test_needs_login(self):
         self.assertEqual(APIClient().get("/api/quests/").status_code, 401)
+
+
+class SocialTestCase(TestCase):
+    """Players with their own logged-in clients, for friends and parties."""
+
+    def setUp(self):
+        self.users = {}
+        self.clients = {}
+        for name in ("Ann", "Bob", "Cat", "Dan", "Eve"):
+            user = User.objects.create_user(name)   # no password: much faster
+            UserActivity.objects.create(user=user)
+            client = APIClient()
+            client.force_authenticate(user)
+            self.users[name] = user
+            self.clients[name] = client
+
+    def post(self, name, path, data=None, expect=200):
+        res = self.clients[name].post(f"/api/{path}/", data or {}, format="json")
+        self.assertEqual(res.status_code, expect, res.data)
+        return res.data
+
+    def social(self, name):
+        return self.clients[name].get("/api/social/").data
+
+    def befriend(self, a, b):
+        Friendship.objects.create(
+            from_user=self.users[a], to_user=self.users[b], accepted=True
+        )
+
+    def invite(self, name, friend, expect=200):
+        return self.post(name, f"party/invite/{self.users[friend].id}", expect=expect)
+
+    def accept_invite(self, name, expect=200):
+        invite_id = self.social(name)["invites"][0]["id"]
+        return self.post(name, f"party/invites/{invite_id}/accept", expect=expect)
+
+    def make_party(self, leader, *others):
+        for other in others:
+            self.befriend(leader, other)
+            self.invite(leader, other)
+            self.accept_invite(other)
+
+    def members(self, name):
+        party = self.social(name)["party"]
+        return [m["username"] for m in party["members"]] if party else None
+
+
+class FriendTests(SocialTestCase):
+    def test_request_and_accept(self):
+        data = self.post("Ann", "friends/request", {"username": " bob "})
+        self.assertEqual([r["username"] for r in data["social"]["outgoing"]], ["Bob"])
+        self.assertEqual(data["social"]["friends"], [])
+        self.assertEqual(
+            self.clients["Bob"].get("/api/home/").data["social"]["pending"], 1
+        )
+
+        request = self.social("Bob")["incoming"][0]
+        self.assertEqual(request["username"], "Ann")
+        self.post("Bob", f"friends/requests/{request['id']}/accept")
+        for me, friend in (("Ann", "Bob"), ("Bob", "Ann")):
+            data = self.social(me)
+            self.assertEqual([f["username"] for f in data["friends"]], [friend])
+            self.assertEqual(data["incoming"] + data["outgoing"], [])
+        self.assertEqual(
+            self.clients["Bob"].get("/api/home/").data["social"]["pending"], 0
+        )
+
+    def test_bad_requests_are_refused(self):
+        for username in ("Ann", "nobody", "", None):
+            self.post("Ann", "friends/request", {"username": username}, expect=400)
+        self.post("Ann", "friends/request", {"username": "Bob"})
+        self.post("Ann", "friends/request", {"username": "Bob"}, expect=400)
+        self.befriend("Ann", "Cat")
+        self.post("Ann", "friends/request", {"username": "Cat"}, expect=400)
+        self.post("Cat", "friends/request", {"username": "Ann"}, expect=400)
+        self.assertEqual(Friendship.objects.count(), 2)
+
+    def test_asking_each_other_makes_you_friends(self):
+        self.post("Ann", "friends/request", {"username": "Bob"})
+        data = self.post("Bob", "friends/request", {"username": "Ann"})
+        self.assertEqual([f["username"] for f in data["social"]["friends"]], ["Ann"])
+        self.assertEqual(Friendship.objects.count(), 1)
+
+    def test_only_the_receiver_can_accept(self):
+        self.post("Ann", "friends/request", {"username": "Bob"})
+        path = f"friends/requests/{Friendship.objects.get().id}"
+        self.post("Ann", f"{path}/accept", expect=400)
+        self.post("Cat", f"{path}/accept", expect=400)
+        self.post("Cat", f"{path}/decline", expect=400)
+        self.assertFalse(Friendship.objects.get().accepted)
+
+    def test_decline_and_cancel(self):
+        for name in ("Bob", "Ann"):     # declined by Bob, then cancelled by Ann
+            self.post("Ann", "friends/request", {"username": "Bob"})
+            self.post(name, f"friends/requests/{Friendship.objects.get().id}/decline")
+            self.assertEqual(Friendship.objects.count(), 0)
+
+    def test_remove_friend(self):
+        self.befriend("Ann", "Bob")
+        self.post("Cat", f"friends/{self.users['Bob'].id}/remove", expect=400)
+        self.post("Bob", f"friends/{self.users['Ann'].id}/remove")
+        self.assertEqual(self.social("Ann")["friends"], [])
+
+    def test_database_refuses_a_second_row_for_the_same_pair(self):
+        self.befriend("Ann", "Bob")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.befriend("Bob", "Ann")
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            self.befriend("Ann", "Ann")
+
+    def test_needs_login(self):
+        self.assertEqual(APIClient().get("/api/social/").status_code, 401)
+        self.assertEqual(APIClient().post("/api/friends/request/").status_code, 401)
+        self.assertEqual(APIClient().post("/api/party/leave/").status_code, 401)
+
+
+class PartyTests(SocialTestCase):
+    def test_inviting_starts_a_party(self):
+        self.befriend("Ann", "Bob")
+        self.assertIsNone(self.social("Ann")["party"])
+        party = self.invite("Ann", "Bob")["social"]["party"]
+        self.assertTrue(party["you_are_leader"])
+        self.assertEqual([i["username"] for i in party["invited"]], ["Bob"])
+        self.assertEqual(self.social("Bob")["invites"][0]["members"], ["Ann"])
+
+        self.accept_invite("Bob")
+        self.assertEqual(self.members("Bob"), ["Ann", "Bob"])
+        party = self.social("Bob")["party"]
+        self.assertFalse(party["you_are_leader"])
+        self.assertEqual(party["bonus_percent"], 5)
+        self.assertEqual(party["invited"], [])
+
+    def test_only_friends_can_be_invited(self):
+        self.invite("Ann", "Bob", expect=400)
+        self.post("Ann", "friends/request", {"username": "Bob"})   # not accepted yet
+        self.invite("Ann", "Bob", expect=400)
+        self.assertEqual(Party.objects.count(), 0)
+
+    def test_cannot_invite_twice_or_a_member(self):
+        self.befriend("Ann", "Bob")
+        self.invite("Ann", "Bob")
+        self.invite("Ann", "Bob", expect=400)
+        self.accept_invite("Bob")
+        self.invite("Ann", "Bob", expect=400)
+
+    def test_party_holds_four_players(self):
+        self.befriend("Ann", "Eve")
+        self.make_party("Ann", "Bob", "Cat")
+        self.invite("Ann", "Eve")              # invited while there was room
+        self.make_party("Ann", "Dan")
+        self.accept_invite("Eve", expect=400)
+        self.assertEqual(self.members("Ann"), ["Ann", "Bob", "Cat", "Dan"])
+
+        self.befriend("Bob", "Eve")
+        self.post("Eve", f"party/invites/{PartyInvite.objects.get().id}/decline")
+        self.invite("Bob", "Eve", expect=400)
+        # the database refuses a fifth member too
+        party = Party.objects.get()
+        for slot in range(0, 6):
+            with self.assertRaises(IntegrityError), transaction.atomic():
+                PartyMember.objects.create(party=party, user=self.users["Eve"], slot=slot)
+
+        # a free place can be taken again
+        self.post("Bob", "party/leave")
+        self.invite("Ann", "Eve")
+        self.accept_invite("Eve")
+        self.assertEqual(self.members("Ann"), ["Ann", "Cat", "Dan", "Eve"])
+
+    def test_one_party_at_a_time(self):
+        self.make_party("Ann", "Bob")
+        self.make_party("Cat", "Dan")
+        self.befriend("Cat", "Bob")
+        self.invite("Cat", "Bob")
+        self.accept_invite("Bob", expect=400)
+        self.assertEqual(self.members("Bob"), ["Ann", "Bob"])
+        self.post("Bob", "party/leave")
+        self.accept_invite("Bob")
+        self.assertEqual(self.members("Bob"), ["Cat", "Dan", "Bob"])
+
+    def test_two_players_who_invite_each_other_can_still_join(self):
+        self.befriend("Ann", "Bob")
+        self.invite("Ann", "Bob")
+        self.invite("Bob", "Ann")
+        self.accept_invite("Bob")
+        self.assertEqual(self.members("Ann"), ["Ann", "Bob"])
+        self.assertEqual(Party.objects.count(), 1)
+        self.assertEqual(PartyInvite.objects.count(), 0)
+
+    def test_leaving_passes_on_the_lead_and_closes_empty_parties(self):
+        self.make_party("Ann", "Bob", "Cat")
+        self.befriend("Ann", "Dan")
+        self.invite("Ann", "Dan")
+        self.post("Ann", "party/leave")
+        self.assertTrue(self.social("Bob")["party"]["you_are_leader"])
+        self.assertEqual(self.social("Dan")["invites"], [])
+        self.post("Ann", "party/leave", expect=400)
+        self.post("Bob", "party/leave")
+        self.post("Cat", "party/leave")
+        self.assertEqual(Party.objects.count(), 0)
+
+    def test_only_the_leader_can_remove_players(self):
+        self.make_party("Ann", "Bob", "Cat")
+        cat, ann, eve = (self.users[n].id for n in ("Cat", "Ann", "Eve"))
+        self.post("Bob", f"party/kick/{cat}", expect=400)
+        self.post("Eve", f"party/kick/{cat}", expect=400)
+        self.post("Ann", f"party/kick/{ann}", expect=400)
+        self.post("Ann", f"party/kick/{eve}", expect=400)
+        self.post("Ann", f"party/kick/{cat}")
+        self.assertEqual(self.members("Ann"), ["Ann", "Bob"])
+        self.assertIsNone(self.members("Cat"))
+
+    def test_invites_can_be_declined_or_cancelled_but_not_by_others(self):
+        self.befriend("Ann", "Bob")
+        for name in ("Bob", "Ann"):
+            self.invite("Ann", "Bob")
+            path = f"party/invites/{PartyInvite.objects.get().id}"
+            self.post("Cat", f"{path}/decline", expect=400)
+            self.post("Cat", f"{path}/accept", expect=400)
+            self.post(name, f"{path}/decline")
+            self.assertEqual(PartyInvite.objects.count(), 0)
+
+
+class PartyBonusTests(SocialTestCase):
+    """Runs on a fake clock, so they can really overlap."""
+
+    def setUp(self):
+        super().setUp()
+        self.now = timezone.now()
+        patcher = mock.patch("django.utils.timezone.now", lambda: self.now)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.runs = {}
+
+    def wait(self, minutes):
+        self.now += timedelta(minutes=minutes)
+
+    def start(self, *names):
+        for name in names:
+            self.runs[name] = (str(uuid.uuid4()), self.now)
+            self.assertEqual(
+                start_run(self.clients[name], self.runs[name][0]).status_code, 201
+            )
+
+    def finish(self, name, distance=2000):
+        session_id, started = self.runs[name]
+        return self.post(name, "finish-session", {
+            "session_id": session_id,
+            "distance": f"{distance}.00",
+            "duration_seconds": int((self.now - started).total_seconds()),
+        })
+
+    def points(self, name):
+        return UserActivity.objects.get(user=self.users[name]).total_points
+
+    def test_bonus_size(self):
+        self.assertEqual([parties.party_bonus(200, n) for n in range(5)], [0, 10, 20, 30, 30])
+        self.assertEqual(parties.party_bonus(19, 1), 0)    # rounds down
+
+    def test_no_party_no_bonus(self):
+        self.start("Ann", "Bob")
+        self.wait(20)
+        self.finish("Bob")
+        data = self.finish("Ann")
+        self.assertEqual(data["points_earned"], 200)
+        self.assertIsNone(data["party"])
+
+    def test_both_players_get_the_bonus_whoever_finishes_first(self):
+        self.make_party("Ann", "Bob")
+        self.start("Ann", "Bob")
+        self.wait(20)
+        first = self.finish("Ann")
+        self.assertEqual(first["points_earned"], 200)
+        self.assertEqual(first["party"]["waiting_for"], ["Bob"])
+        self.assertEqual(first["party"]["pending_points"], 10)
+        self.assertEqual(self.points("Ann"), 200)
+
+        self.wait(1)
+        second = self.finish("Bob", 1000)
+        self.assertEqual(second["base_points"], 100)
+        self.assertEqual(second["points_earned"], 105)
+        self.assertEqual(second["total_points"], 105)
+        self.assertEqual(second["party"], {
+            "mates": 1, "percent": 5, "bonus": 5, "waiting_for": [], "pending_points": 0,
+        })
+        self.assertEqual(self.points("Bob"), 105)
+        # Ann is topped up, in her balance and in her history
+        self.assertEqual(self.points("Ann"), 210)
+        run = self.clients["Ann"].get("/api/activity-history/").data["sessions"][0]
+        self.assertEqual((run["points_earned"], run["party_bonus_points"]), (210, 10))
+
+    def test_full_party_earns_fifteen_percent_each(self):
+        self.make_party("Ann", "Bob", "Cat", "Dan")
+        self.start("Ann", "Bob", "Cat", "Dan")
+        self.wait(20)
+        for name in ("Cat", "Ann", "Dan", "Bob"):
+            self.finish(name)
+        for name in ("Ann", "Bob", "Cat", "Dan"):
+            self.assertEqual(self.points(name), 230, name)
+
+    def test_retrying_never_pays_twice(self):
+        self.make_party("Ann", "Bob")
+        self.start("Ann", "Bob")
+        self.wait(20)
+        for _ in range(3):
+            self.finish("Ann")
+        for _ in range(3):
+            self.assertEqual(self.finish("Bob")["total_points"], 210)
+        self.assertTrue(self.finish("Ann")["already_processed"])
+        self.assertEqual(self.finish("Ann")["party"]["bonus"], 10)
+        self.assertEqual((self.points("Ann"), self.points("Bob")), (210, 210))
+
+    def test_a_mate_who_only_presses_start_doesnt_count(self):
+        self.make_party("Ann", "Bob")
+        self.start("Ann", "Bob")
+        self.wait(20)
+        self.finish("Ann")
+        self.finish("Bob", 199)                 # hardly moved
+        self.assertEqual(self.points("Ann"), 200)
+
+    def test_runs_must_overlap_for_half_the_run(self):
+        self.make_party("Ann", "Bob")
+        self.start("Ann")
+        self.wait(20)
+        self.start("Bob")
+        self.wait(10)
+        # Bob was there for 10 of Ann's 30 minutes, Ann for all 10 of his
+        data = self.finish("Ann")
+        self.assertEqual(data["party"]["waiting_for"], [])
+        self.finish("Bob", 1000)
+        self.assertEqual(self.points("Ann"), 200)
+        self.assertEqual(self.points("Bob"), 105)
+
+    def test_runs_one_after_the_other_dont_count(self):
+        self.make_party("Ann", "Bob")
+        for name in ("Ann", "Bob"):
+            self.start(name)
+            self.wait(20)
+            self.finish(name)
+        self.assertEqual((self.points("Ann"), self.points("Bob")), (200, 200))
+
+    def test_saving_late_doesnt_stretch_a_run(self):
+        # Ann's upload fails until long after her run. Bob ran in between.
+        self.make_party("Ann", "Bob")
+        self.start("Ann")
+        self.wait(20)
+        session_id = self.runs["Ann"][0]
+        self.start("Bob")
+        self.wait(20)
+        self.finish("Bob")
+        self.post("Ann", "finish-session", {
+            "session_id": session_id, "distance": "2000.00", "duration_seconds": 1200,
+        })
+        self.assertEqual((self.points("Ann"), self.points("Bob")), (200, 200))
+
+    def test_party_is_locked_in_at_the_start(self):
+        self.befriend("Ann", "Bob")
+        self.start("Ann", "Bob")
+        self.make_party("Ann", "Cat")
+        self.invite("Ann", "Bob")
+        self.accept_invite("Bob")
+        self.wait(20)
+        self.assertIsNone(self.finish("Ann")["party"])
+        self.finish("Bob")
+        self.assertEqual((self.points("Ann"), self.points("Bob")), (200, 200))
+
+        # and leaving after the start doesn't lose the bonus
+        self.start("Ann", "Bob")
+        self.wait(20)
+        self.post("Bob", "party/leave")
+        self.finish("Ann")
+        self.finish("Bob")
+        self.assertEqual((self.points("Ann"), self.points("Bob")), (410, 410))
+
+    def test_other_parties_dont_count(self):
+        self.make_party("Ann", "Bob")
+        self.make_party("Cat", "Dan")
+        self.start("Ann", "Cat")
+        self.wait(20)
+        self.finish("Ann")
+        self.finish("Cat")
+        self.assertEqual((self.points("Ann"), self.points("Cat")), (200, 200))
+
+    def test_adds_to_card_bonuses_without_multiplying_them(self):
+        card = Card.objects.create(
+            name="Half more", effect_type=Card.EFFECT_POINTS_PERCENT, effect_value=50
+        )
+        add_card_to_storage(self.users["Ann"], card)
+        EquippedCard.objects.create(user=self.users["Ann"], card=card, slot=1)
+        self.make_party("Ann", "Bob")
+        self.start("Ann", "Bob")
+        self.wait(20)
+        self.finish("Bob")
+        data = self.finish("Ann")
+        self.assertEqual(data["base_points"], 200)
+        self.assertEqual(data["bonus_points"], 100)
+        self.assertEqual(data["party"]["bonus"], 10)
+        self.assertEqual(data["points_earned"], 310)
+
+    def test_running_status_and_cancelling_a_run(self):
+        self.make_party("Ann", "Bob")
+
+        def running():
+            return [m["username"] for m in self.social("Ann")["party"]["members"] if m["running"]]
+
+        self.start("Bob")
+        self.assertEqual(running(), ["Bob"])
+        session = {"session_id": self.runs["Bob"][0]}
+        self.post("Ann", "cancel-session", session, expect=204)   # not Ann's run
+        self.assertEqual(running(), ["Bob"])
+        self.post("Bob", "cancel-session", session, expect=204)
+        self.assertEqual(running(), [])
+
+        self.start("Bob")
+        self.wait(7 * 60)           # app closed mid-run and never came back
+        self.assertEqual(running(), [])

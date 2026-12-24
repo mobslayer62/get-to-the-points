@@ -4,11 +4,11 @@ import 'package:flutter/services.dart';
 import 'activity_history_page.dart';
 import 'api_service.dart';
 import 'cards_page.dart';
-import 'coming_soon_page.dart';
 import 'gacha_page.dart';
 import 'level_page.dart';
 import 'login_page.dart';
 import 'main.dart';
+import 'party_page.dart';
 import 'profile_page.dart';
 import 'quests_page.dart';
 import 'story_list_page.dart';
@@ -79,10 +79,6 @@ class _MainMenuPageState extends State<MainMenuPage> {
     if (mounted) _load();
   }
 
-  void _comingSoon(String feature, IconData icon) {
-    _open(ComingSoonPage(feature: feature, icon: icon));
-  }
-
   Future<void> _confirmExit() async {
     final exit = await showDialog<bool>(
       context: context,
@@ -130,6 +126,10 @@ class _MainMenuPageState extends State<MainMenuPage> {
   /// Finished quests whose points haven't been collected yet.
   int get _questsClaimable =>
       (_home?['quests'] as Map<String, dynamic>?)?['claimable'] as int? ?? 0;
+
+  /// Friend requests and party invites waiting for an answer.
+  int get _socialPending =>
+      (_home?['social'] as Map<String, dynamic>?)?['pending'] as int? ?? 0;
 
   String get _cardsSubtitle {
     final cards = _home?['cards'] as Map<String, dynamic>?;
@@ -356,7 +356,7 @@ class _MainMenuPageState extends State<MainMenuPage> {
         onDestinationSelected: (index) {
           switch (index) {
             case 1:
-              _comingSoon('Party', Icons.groups);
+              _open(const PartyPage());
             case 2:
               _open(const QuestsPage());
             case 3:
@@ -365,7 +365,14 @@ class _MainMenuPageState extends State<MainMenuPage> {
         },
         destinations: [
           const NavigationDestination(icon: Icon(Icons.home), label: 'Home'),
-          const NavigationDestination(icon: Icon(Icons.groups), label: 'Party'),
+          NavigationDestination(
+            icon: Badge(
+              isLabelVisible: _socialPending > 0,
+              label: Text('$_socialPending'),
+              child: const Icon(Icons.groups),
+            ),
+            label: 'Party',
+          ),
           NavigationDestination(
             icon: Badge(
               isLabelVisible: _questsClaimable > 0,

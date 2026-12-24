@@ -119,6 +119,20 @@ class ApiService {
         ));
   }
 
+  /// Tell the server a started run won't be saved, so party mates don't see
+  /// this player as still running. Not important enough to report a failure.
+  static Future<void> cancelSession(String sessionId) async {
+    try {
+      await _send(() => http.post(
+            Uri.parse('$baseUrl/cancel-session/'),
+            headers: _headers,
+            body: jsonEncode({'session_id': sessionId}),
+          ));
+    } on ApiException {
+      // The server forgets unfinished runs by itself after a few hours.
+    }
+  }
+
   /// [sessionId] must be the id passed to [startSession] and must stay the
   /// same if you retry, so points are never awarded twice.
   static Future<Map<String, dynamic>> finishSession({
@@ -235,6 +249,29 @@ class ApiService {
     return _send(() => http.post(
           Uri.parse('$baseUrl/quests/$questId/claim/'),
           headers: _headers,
+        ));
+  }
+
+  // ----- Friends and parties -----
+
+  /// The player's party, party invites, friends and friend requests.
+  static Future<Map<String, dynamic>> getSocial() {
+    return _send(() => http.get(
+          Uri.parse('$baseUrl/social/'),
+          headers: _headers,
+        ));
+  }
+
+  /// One friend or party action, e.g. 'party/leave/' (see backend urls.py).
+  /// Returns {message, social}, where social is the refreshed [getSocial].
+  static Future<Map<String, dynamic>> socialAction(
+    String path, {
+    Map<String, dynamic>? body,
+  }) {
+    return _send(() => http.post(
+          Uri.parse('$baseUrl/$path'),
+          headers: _headers,
+          body: jsonEncode(body ?? {}),
         ));
   }
 

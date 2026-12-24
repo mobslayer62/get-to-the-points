@@ -1,8 +1,8 @@
 from django.contrib import admin
 
 from .models import (
-    Card, EquippedCard, GachaPull, GiftClaim, QuestClaim, SessionStart,
-    StoryProgress,
+    Card, EquippedCard, Friendship, GachaPull, GiftClaim, Party, PartyInvite,
+    PartyMember, QuestClaim, SessionStart, StoryProgress,
     UserActivity, UserCard, WalkingSession,
 )
 
@@ -34,7 +34,7 @@ class UserActivityAdmin(admin.ModelAdmin):
 class WalkingSessionAdmin(admin.ModelAdmin):
     list_display = (
         "user", "distance", "steps", "duration_seconds",
-        "points_earned", "bonus_points", "created_at",
+        "points_earned", "bonus_points", "party_bonus_points", "created_at",
     )
     list_filter = ("user",)
     readonly_fields = ("session_id", "created_at")
@@ -90,3 +90,28 @@ class QuestClaimAdmin(admin.ModelAdmin):
     list_display = ("user", "quest_id", "period_key", "points", "claimed_at")
     list_filter = ("period_key", "user")
     search_fields = ("user__username", "quest_id")
+
+
+@admin.register(Friendship)
+class FriendshipAdmin(admin.ModelAdmin):
+    list_display = ("from_user", "to_user", "accepted", "created_at")
+    list_filter = ("accepted",)
+    search_fields = ("from_user__username", "to_user__username")
+
+
+class PartyMemberInline(admin.TabularInline):
+    model = PartyMember
+    extra = 0
+    max_num = Party.MAX_SIZE
+
+
+@admin.register(Party)
+class PartyAdmin(admin.ModelAdmin):
+    list_display = ("id", "created_at")
+    inlines = [PartyMemberInline]
+
+
+@admin.register(PartyInvite)
+class PartyInviteAdmin(admin.ModelAdmin):
+    list_display = ("party", "from_user", "to_user", "created_at")
+    search_fields = ("from_user__username", "to_user__username")

@@ -39,6 +39,10 @@ Better cards earn more points per walk, which buys more cards and levels.
   points, distance milestones, …), so the cards you pick are your strategy.
 - **Level up** (levels 1–5) to unlock **story chapters**, which follow a new
   international student's first weeks at NTHU.
+- **Run with friends.** Add friends by username and form a party of up to 4.
+  Every party mate who is out for at least half of your run adds 5% of its
+  base points, up to +15%. Whoever stops first gets the bonus once their mates
+  finish.
 - Points are shared between captures and level-ups, so every walk is a choice:
   stronger cards now, or the next chapter?
 
@@ -52,6 +56,7 @@ New players get an interactive tutorial and a free starter card.
 | Server-side rules | The server measures each run from its GPS points and checks speed, distance and duration limits |
 | Capture | 10 NTHU support cards, odds and pity counter |
 | Card loadout | 4 slots; bonuses itemised after every run |
+| Friends and parties | Friend requests, party invites, and a points bonus for running together |
 | Levels and story | 5 levels, 3 written chapters, visual-novel reader |
 | Accounts | Register and log in; progress is saved online |
 | Tutorial | Step-by-step guided first run |
@@ -80,6 +85,8 @@ backend/                     Django server
     utils.py                 points, anti-cheat, card bonuses
     gps_distance.py          turns raw GPS points into a distance
     gacha.py                 capture odds and pity
+    friends.py               friend requests
+    parties.py               parties and the bonus for running together
     progression.py           levels and story unlocking
     story_chapters.py        the story text (simple script format)
     story_script.py          parses and checks the story scripts
@@ -136,8 +143,8 @@ python manage.py test
 ```
 
 The tests cover points, anti-cheat limits, GPS distance filtering (with
-simulated GPS noise), capture odds and pity, card bonuses, levels, the story
-and the tutorial.
+simulated GPS noise), capture odds and pity, card bonuses, friends, parties
+and the party bonus, levels, the story and the tutorial.
 
 ## Deployment
 
@@ -154,7 +161,8 @@ the header `Authorization: Token <token>`.
 | Endpoint | Method | What it does |
 |---|---|---|
 | `register/`, `login/`, `logout/` | POST | Accounts; register and login return a token |
-| `start-session/` | POST | Start a run and lock in the equipped cards |
+| `start-session/` | POST | Start a run and lock in the equipped cards and party |
+| `cancel-session/` | POST | Forget a started run that won't be saved |
 | `finish-session/` | POST | Save a run (with its GPS points) and award points |
 | `activity-history/`, `player-stats/` | GET | Past runs and totals |
 | `home/` | GET | Main menu summary |
@@ -163,6 +171,13 @@ the header `Authorization: Token <token>`.
 | `gacha/`, `gacha/pull/` | GET, POST | Capture info and capturing cards |
 | `level/`, `level/up/` | GET, POST | Level info and levelling up |
 | `story/`, `story/<id>/`, `story/<id>/complete/` | GET, GET, POST | Chapters, reading, completing |
+| `social/` | GET | Party, party invites, friends and friend requests |
+| `friends/request/` | POST | Send a friend request (`{"username": ...}`) |
+| `friends/requests/<id>/accept/`, `friends/requests/<id>/decline/` | POST | Answer a request, or cancel your own |
+| `friends/<user id>/remove/` | POST | Remove a friend |
+| `party/invite/<user id>/` | POST | Invite a friend, starting a party if needed |
+| `party/invites/<id>/accept/`, `party/invites/<id>/decline/` | POST | Answer an invite, or cancel one from your party |
+| `party/leave/`, `party/kick/<user id>/` | POST | Leave, or remove a player (leader only) |
 | `tutorial/`, `tutorial/run-bonus/` | GET, POST | Tutorial steps and its one-time bonus |
 
 ## Team
