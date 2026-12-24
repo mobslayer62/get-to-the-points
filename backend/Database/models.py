@@ -1,5 +1,6 @@
 from django.db import models
 from django.contrib.auth.models import User
+from django.db.models.functions import Greatest, Least
 import uuid
 
 
@@ -49,6 +50,7 @@ class WalkingSession(models.Model):
     duration_seconds = models.PositiveIntegerField(default=0)
 
     # Total points for the run, including bonus_points from cards.
+    # party_bonus_points is on top of that and also part of the total.
     points_earned = models.PositiveIntegerField(default=0)
     bonus_points = models.PositiveIntegerField(default=0)
 
@@ -64,6 +66,22 @@ class WalkingSession(models.Model):
         blank=True,
         related_name="sessions_equipped_in"
     )
+
+    # The party the player was in when the run started, and the bonus for
+    # party mates who were out at the same time (see parties.py). The bonus
+    # can still grow after the run is saved, when those mates finish.
+    party = models.ForeignKey(
+        "Party",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="sessions"
+    )
+    party_mates = models.PositiveSmallIntegerField(default=0)
+    party_bonus_points = models.PositiveIntegerField(default=0)
+
+    # When start-session was called. Empty for runs saved before parties.
+    started_at = models.DateTimeField(null=True, blank=True)
 
     created_at = models.DateTimeField(auto_now_add=True)
 
@@ -251,6 +269,15 @@ class SessionStart(models.Model):
         related_name="session_starts"
     )
 
+    # Locked in at the start, like the cards
+    party = models.ForeignKey(
+        "Party",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="session_starts"
+    )
+
     started_at = models.DateTimeField(auto_now_add=True)
 
     def __str__(self):
@@ -399,3 +426,133 @@ class GachaPull(models.Model):
     was_pity = models.BooleanField(default=False)
 
     pulled_at = models.DateTimeField(auto_now_add=True)
+
+
+# ----- Friends and parties -----
+
+class Friendship(models.Model):
+    """
+    A friend request, and the friendship once `accepted` is True.
+
+    There is one row per pair of players, whoever asked first: the database
+    refuses a second row for the same two players in either direction.
+    """
+
+    from_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="friendships_sent"
+    )
+    to_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="friendships_received"
+    )
+    accepted = models.BooleanField(default=False)
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                Least("from_user", "to_user"),
+                Greatest("from_user", "to_user"),
+                name="one_friendship_per_pair",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(from_user=models.F("to_user")),
+                name="no_self_friendship",
+            ),
+        ]
+
+    def __str__(self):
+        state = "friends" if self.accepted else "requested"
+        return f"{self.from_user.username} -> {self.to_user.username} ({state})"
+
+
+class Party(models.Model):
+    """
+    Up to MAX_SIZE players who earn a small bonus for running together.
+    The leader is whoever has been in the party longest, so it never needs
+    updating when someone leaves.
+    """
+
+    MAX_SIZE = 4
+
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        verbose_name_plural = "parties"
+
+    def __str__(self):
+        return f"Party {self.pk}"
+
+
+class PartyMember(models.Model):
+    """
+    A player's place in a party.
+
+    The one-to-one user means a player is in at most one party. Like card
+    slots, every member takes a slot 1..4 that nobody else in the party can
+    have, so the database itself refuses a fifth member.
+    """
+
+    party = models.ForeignKey(
+        Party,
+        on_delete=models.CASCADE,
+        related_name="members"
+    )
+    user = models.OneToOneField(
+        User,
+        on_delete=models.CASCADE,
+        related_name="party_membership"
+    )
+    slot = models.PositiveSmallIntegerField()  # 1..Party.MAX_SIZE
+    joined_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["id"]  # longest-standing member (the leader) first
+        constraints = [
+            models.UniqueConstraint(
+                fields=["party", "slot"],
+                name="one_member_per_party_slot",
+            ),
+            models.CheckConstraint(
+                condition=models.Q(slot__gte=1) & models.Q(slot__lte=4),
+                name="party_slot_in_range",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.user.username} in party {self.party_id}"
+
+
+class PartyInvite(models.Model):
+    """An invitation that hasn't been answered. Accepting or declining deletes it."""
+
+    party = models.ForeignKey(
+        Party,
+        on_delete=models.CASCADE,
+        related_name="invites"
+    )
+    from_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="party_invites_sent"
+    )
+    to_user = models.ForeignKey(
+        User,
+        on_delete=models.CASCADE,
+        related_name="party_invites"
+    )
+    created_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["party", "to_user"],
+                name="one_invite_per_party_and_player",
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.from_user.username} invited {self.to_user.username}"

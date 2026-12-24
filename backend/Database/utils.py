@@ -237,6 +237,7 @@ def build_home_summary(user):
     """
     from .models import Card, UserCard, WalkingSession
     from .gacha import PITY_PULLS as PITY_PULLS_FOR_HOME
+    from .parties import pending_count
     from .progression import level_summary, story_overview
     from .quests import quests_overview
 
@@ -270,6 +271,10 @@ def build_home_summary(user):
         },
         "quests": {
             "claimable": quests_overview(user)["claimable"],
+        },
+        "social": {
+            # friend requests + party invites to answer
+            "pending": pending_count(user),
         },
         "story": {
             "unlocked": sum(c["unlocked"] for c in chapters),

@@ -5,6 +5,7 @@ import 'equip_cards_page.dart';
 import 'gps_distance.dart';
 import 'home_page.dart';
 import 'login_page.dart';
+import 'party_page.dart';
 import 'tutorial.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
@@ -116,6 +117,10 @@ class _LocationPageState extends State<LocationPage> {
 
   int maxCardSlots = 4;
 
+  // The player's party and the bonus rules (see parties.py). The server
+  // locks the party in when the run starts, like the cards.
+  Map<String, dynamic>? social;
+
   // ----- Tutorial -----
   final TutorialController tutorial = TutorialController.instance;
   late int seenBonusToken;
@@ -125,6 +130,7 @@ class _LocationPageState extends State<LocationPage> {
     super.initState();
     loadStats();
     loadEquippedCards();
+    loadParty();
     seenBonusToken = tutorial.runBonusToken;
     tutorial.addListener(onTutorialChanged);
     tutorial.report('open_run');
@@ -192,6 +198,22 @@ class _LocationPageState extends State<LocationPage> {
     tutorial.report('run_returned');
   }
 
+  Future<void> loadParty() async {
+    try {
+      final data = await ApiService.getSocial();
+      if (mounted) setState(() => social = data);
+    } on ApiException {
+      // Not critical for running; the party row just stays hidden.
+    }
+  }
+
+  Future<void> openParty() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute(builder: (_) => const PartyPage()),
+    );
+    if (mounted) await loadParty();
+  }
+
   Future<void> loadStats() async {
     try {
       final stats = await ApiService.getStats();
@@ -240,6 +262,7 @@ class _LocationPageState extends State<LocationPage> {
         if (e.statusCode == 400) {
           // The server rejected this run; retrying won't help.
           pendingSessionId = null;
+          ApiService.cancelSession(sessionId);
           submitError = 'Run not accepted: ${e.message}';
         } else {
           // Network/server problem: keep the run so it can be retried.
@@ -254,6 +277,8 @@ class _LocationPageState extends State<LocationPage> {
   }
 
   void discardPendingRun() {
+    final sessionId = pendingSessionId;
+    if (sessionId != null) ApiService.cancelSession(sessionId);
     setState(() {
       pendingSessionId = null;
       submitError = null;
@@ -549,6 +574,11 @@ class _LocationPageState extends State<LocationPage> {
       positionStream = null;
       stepStream = null;
 
+      // The server already knows this run as started: take that back.
+      final sessionId = activeSessionId;
+      activeSessionId = null;
+      if (sessionId != null) ApiService.cancelSession(sessionId);
+
       if (mounted) {
         setState(() {
           isTracking = false;
@@ -736,11 +766,15 @@ class _LocationPageState extends State<LocationPage> {
   }
 
   /// Rows under the reward: distance points, one line per equipped card,
-  /// and the bonus total. Empty when no cards were equipped.
+  /// the card total and the party bonus. Empty when there are no bonuses.
   List<Widget> _bonusBreakdown(Map<String, dynamic> result) {
     final cards = (result['card_bonuses'] as List<dynamic>? ?? [])
         .cast<Map<String, dynamic>>();
-    if (cards.isEmpty) return [];
+    final party = result['party'] as Map<String, dynamic>?;
+    final mates = party?['mates'] as int? ?? 0;
+    final waitingFor = party?['waiting_for'] as List<dynamic>? ?? const [];
+    final pending = party?['pending_points'] as int? ?? 0;
+    if (cards.isEmpty && mates == 0 && pending == 0) return [];
 
     Widget row(String label, String value, {bool bold = false}) {
       final style = TextStyle(
@@ -765,8 +799,27 @@ class _LocationPageState extends State<LocationPage> {
           [c['name'], effectLabel(c)].whereType<String>().join(' · '),
           '+${c['bonus']}',
         ),
-      const Divider(height: 12),
-      row('Card bonus', '+${result['bonus_points']}', bold: true),
+      if (cards.isNotEmpty) ...[
+        const Divider(height: 12),
+        row('Card bonus', '+${result['bonus_points']}', bold: true),
+      ],
+      if (mates > 0)
+        row(
+          'Party bonus · $mates ${mates == 1 ? 'mate' : 'mates'} '
+          '(+${party!['percent']}%)',
+          '+${party['bonus']}',
+          bold: true,
+        ),
+      if (pending > 0)
+        Padding(
+          padding: const EdgeInsets.only(top: 6),
+          child: Text(
+            'Still out: ${waitingFor.join(', ')}. You get up to +$pending '
+            'more party bonus when they finish.',
+            textAlign: TextAlign.center,
+            style: const TextStyle(fontSize: 13),
+          ),
+        ),
     ];
   }
 
@@ -875,6 +928,10 @@ class _LocationPageState extends State<LocationPage> {
 
                 // Equipped support cards (can only change between runs)
                 buildCardSlots(context),
+
+                const SizedBox(height: 12),
+
+                buildPartyRow(context),
 
                 const SizedBox(height: 20),
 
@@ -1025,6 +1082,42 @@ class _LocationPageState extends State<LocationPage> {
       ),
       ),
     ),
+    );
+  }
+
+  /// Who the player is in a party with, and the bonus they can earn.
+  /// Tapping it opens the Party screen (not during a run).
+  Widget buildPartyRow(BuildContext context) {
+    final data = social;
+    if (data == null) return const SizedBox.shrink();
+
+    final perMate = data['percent_per_mate'] as int;
+    final maxSize = data['max_party_size'] as int;
+    final party = data['party'] as Map<String, dynamic>?;
+    final mates = (party?['members'] as List<dynamic>? ?? const [])
+        .where((m) => m['is_you'] != true)
+        .map((m) => m['username'])
+        .toList();
+    final canChange = !isTracking && !isSubmitting && pendingSessionId == null;
+
+    return Card(
+      margin: EdgeInsets.zero,
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        dense: true,
+        leading: const Icon(Icons.groups),
+        title: Text(
+          mates.isEmpty ? 'Run with friends' : 'Party: ${mates.join(', ')}',
+          style: const TextStyle(fontWeight: FontWeight.bold),
+        ),
+        subtitle: Text(
+          mates.isEmpty
+              ? 'Earn up to +${perMate * (maxSize - 1)}% points in a party'
+              : 'Up to +${party!['bonus_percent']}% points when you run together',
+        ),
+        trailing: canChange ? const Icon(Icons.chevron_right) : null,
+        onTap: canChange ? openParty : null,
+      ),
     );
   }
 

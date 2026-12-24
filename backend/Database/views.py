@@ -76,13 +76,15 @@ class StartSessionView(APIView):
     """
     POST {session_id} when the player taps Start.
 
-    Locks in the player's equipped cards for this run. Safe to retry with
-    the same session_id: the loadout is only captured the first time.
+    Locks in the player's equipped cards and party for this run. Safe to
+    retry with the same session_id: they are only captured the first time.
     """
 
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        from .parties import party_id_of
+
         serializer = StartSessionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         session_id = serializer.validated_data["session_id"]
@@ -96,7 +98,10 @@ class StartSessionView(APIView):
         with transaction.atomic():
             start, created = SessionStart.objects.get_or_create(
                 session_id=session_id,
-                defaults={"user": request.user},
+                defaults={
+                    "user": request.user,
+                    "party_id": party_id_of(request.user),
+                },
             )
             if start.user_id != request.user.id:
                 return Response(
@@ -121,6 +126,24 @@ class StartSessionView(APIView):
         }, status=status.HTTP_201_CREATED if created else status.HTTP_200_OK)
 
 
+class CancelSessionView(APIView):
+    """
+    POST {session_id} when a started run won't be saved (GPS failed, or the
+    player discarded it), so party mates don't see them as still running.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def post(self, request):
+        serializer = StartSessionSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        SessionStart.objects.filter(
+            user=request.user,
+            session_id=serializer.validated_data["session_id"],
+        ).delete()
+        return Response(status=status.HTTP_204_NO_CONTENT)
+
+
 class FinishSessionView(APIView):
     """
     POST {session_id, distance, steps, duration_seconds, track}
@@ -136,6 +159,8 @@ class FinishSessionView(APIView):
     permission_classes = [IsAuthenticated]
 
     def post(self, request):
+        from .parties import award_party_bonuses, party_result
+
         serializer = FinishSessionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         data = serializer.validated_data
@@ -202,6 +227,8 @@ class FinishSessionView(APIView):
                     points_earned=base_points + bonus_points,
                     bonus_points=bonus_points,
                     card_bonus_breakdown=card_bonuses,
+                    party_id=start.party_id,
+                    started_at=start.started_at,
                 )
                 created = True
 
@@ -213,11 +240,21 @@ class FinishSessionView(APIView):
                 activity.total_points += session.points_earned
                 activity.save()
 
+                # Adds to this run's points, and to mates who finished first
+                award_party_bonuses(session)
+                activity.refresh_from_db()
+
         return Response({
             "already_processed": not created,
             "session_distance": str(session.distance),
-            "base_points": session.points_earned - session.bonus_points,
+            "base_points": (
+                session.points_earned
+                - session.bonus_points
+                - session.party_bonus_points
+            ),
             "bonus_points": session.bonus_points,
+            # null when the run wasn't started in a party
+            "party": party_result(session),
             # Saved with the run, so retries show exactly what was awarded.
             "card_bonuses": session.card_bonus_breakdown,
             "points_earned": session.points_earned,
@@ -572,3 +609,112 @@ class QuestClaimView(APIView):
             "total_points": activity.total_points,
             "quests": quests_overview(request.user),
         })
+
+
+# ----- Friends and parties -----
+
+class SocialView(APIView):
+    """GET the player's party, invites, friends and friend requests."""
+
+    permission_classes = [IsAuthenticated]
+
+    def get(self, request):
+        from .parties import social_overview
+
+        return Response(social_overview(request.user))
+
+
+class SocialActionView(APIView):
+    """
+    Base for the POST endpoints below. `act` does the work and returns a
+    message for the player; the response also has the refreshed overview.
+    """
+
+    permission_classes = [IsAuthenticated]
+
+    def act(self, request, **kwargs):
+        raise NotImplementedError
+
+    def post(self, request, **kwargs):
+        from .friends import SocialError
+        from .parties import social_overview
+
+        try:
+            message = self.act(request, **kwargs)
+        except SocialError as e:
+            return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+        return Response({
+            "message": message,
+            "social": social_overview(request.user),
+        })
+
+
+class FriendRequestView(SocialActionView):
+    """POST {username}: send a friend request."""
+
+    def act(self, request):
+        from .friends import send_request
+
+        return send_request(request.user, request.data.get("username"))
+
+
+class FriendAcceptView(SocialActionView):
+    def act(self, request, request_id):
+        from .friends import accept_request
+
+        return accept_request(request.user, request_id)
+
+
+class FriendDeclineView(SocialActionView):
+    """Decline a request you received, or cancel one you sent."""
+
+    def act(self, request, request_id):
+        from .friends import delete_request
+
+        return delete_request(request.user, request_id)
+
+
+class FriendRemoveView(SocialActionView):
+    def act(self, request, user_id):
+        from .friends import remove_friend
+
+        return remove_friend(request.user, user_id)
+
+
+class PartyInviteView(SocialActionView):
+    """POST: invite a friend, starting a party if needed."""
+
+    def act(self, request, user_id):
+        from .parties import invite_friend
+
+        return invite_friend(request.user, user_id)
+
+
+class PartyInviteAcceptView(SocialActionView):
+    def act(self, request, invite_id):
+        from .parties import accept_invite
+
+        return accept_invite(request.user, invite_id)
+
+
+class PartyInviteDeclineView(SocialActionView):
+    """Decline an invite you got, or cancel one sent from your party."""
+
+    def act(self, request, invite_id):
+        from .parties import delete_invite
+
+        return delete_invite(request.user, invite_id)
+
+
+class PartyLeaveView(SocialActionView):
+    def act(self, request):
+        from .parties import leave_party
+
+        return leave_party(request.user)
+
+
+class PartyKickView(SocialActionView):
+    def act(self, request, user_id):
+        from .parties import kick_member
+
+        return kick_member(request.user, user_id)

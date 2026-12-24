@@ -106,6 +106,8 @@ class WalkingSessionSerializer(serializers.ModelSerializer):
             "duration_seconds",
             "points_earned",
             "bonus_points",
+            "party_mates",
+            "party_bonus_points",
             "equipped_card_ids",
             "created_at",
         ]

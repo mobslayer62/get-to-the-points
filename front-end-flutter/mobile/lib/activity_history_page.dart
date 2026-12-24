@@ -74,12 +74,14 @@ class _ActivityHistoryPageState extends State<ActivityHistoryPage> {
           itemBuilder: (context, i) {
             final s = sessions[i] as Map<String, dynamic>;
             final meters = double.tryParse(s['distance'].toString()) ?? 0;
+            final partyBonus = s['party_bonus_points'] as int? ?? 0;
             return ListTile(
               leading: const Icon(Icons.directions_run),
               title: Text('${(meters / 1000).toStringAsFixed(2)} km'),
               subtitle: Text(
                 '${_date(s['created_at'] as String?)} · '
-                '${_duration(s['duration_seconds'])} · ${s['steps']} steps',
+                '${_duration(s['duration_seconds'])} · ${s['steps']} steps'
+                '${partyBonus > 0 ? ' · party bonus +$partyBonus' : ''}',
               ),
               trailing: Text(
                 '+${s['points_earned']}',
