@@ -21,10 +21,12 @@ class _LevelPageState extends State<LevelPage> {
   String? _error;
   bool _levelingUp = false;
 
-  /// Placeholder host character until real art exists.
+  /// The character greeting you at the top of this page.
   static const Map<String, dynamic> _host = {
-    'name': 'Person B',
+    'key': 'roommate',
+    'name': 'Roommate',
     'color': '#E0736A',
+    'sprite': 'roommate.webp',
   };
 
   @override
@@ -124,7 +126,7 @@ class _LevelHeader extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          PlaceholderSprite(character: host, height: 170),
+          CharacterSprite(character: host, height: 170),
           const SizedBox(width: 16),
           Expanded(
             child: Align(

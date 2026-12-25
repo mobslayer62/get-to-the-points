@@ -140,7 +140,7 @@ class _StoryHeader extends StatelessWidget {
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.end,
         children: [
-          if (host != null) PlaceholderSprite(character: host!, height: 170),
+          if (host != null) CharacterSprite(character: host!, height: 170),
           const SizedBox(width: 16),
           Expanded(
             child: Align(
@@ -206,7 +206,7 @@ class _ChapterCard extends StatelessWidget {
                               child: Align(
                                 alignment: Alignment.topCenter,
                                 heightFactor: 0.75,
-                                child: PlaceholderSprite(
+                                child: CharacterSprite(
                                   character: thumbnail,
                                   height: 120,
                                 ),

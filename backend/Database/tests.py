@@ -858,6 +858,23 @@ class LevelAndStoryRulesTests(TestCase):
         self.assertNotIn("student", lines[-1]["on_stage"])
 
 
+class StorySpriteTests(SimpleTestCase):
+    """Every character drawing named in story_data.py ships with the app."""
+
+    SPRITES = settings.BASE_DIR.parent / "front-end-flutter" / "mobile" / "assets" / "sprites"
+
+    def test_every_character_has_a_drawing(self):
+        for key, character in CHARACTERS.items():
+            with self.subTest(character=key):
+                self.assertTrue(character["sprite"], f"{key} has no sprite")
+
+    def test_sprite_files_exist(self):
+        for key, character in CHARACTERS.items():
+            with self.subTest(character=key):
+                path = self.SPRITES / character["sprite"]
+                self.assertTrue(path.is_file(), f"missing {path}")
+
+
 class StoryScriptTests(SimpleTestCase):
     CAST = ["me", "friend"]
 
