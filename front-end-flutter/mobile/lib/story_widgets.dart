@@ -9,19 +9,69 @@ Color colorFromHex(String? hex, {Color fallback = Colors.grey}) {
   return Color(0xFF000000 | value);
 }
 
-/// Placeholder character art: a coloured head-and-body silhouette with the
-/// character's letter on it. Replace with real sprite images later
-/// (the server already sends an empty "sprite" field for that).
-class PlaceholderSprite extends StatelessWidget {
+/// Width ÷ height of the character art in assets/sprites/ (884 × 1080 px).
+const double spriteAspect = 884 / 1080;
+
+/// A story character: their drawing from assets/sprites/ (named by the
+/// server's "sprite" field), or a coloured placeholder figure when there is
+/// no drawing. Dimmed characters are darkened, not faded, so overlapping
+/// characters don't show through each other.
+class CharacterSprite extends StatelessWidget {
   final Map<String, dynamic> character;
   final double height;
   final bool dimmed;
 
-  const PlaceholderSprite({
+  const CharacterSprite({
     super.key,
     required this.character,
     required this.height,
     this.dimmed = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final sprite = (character['sprite'] as String?) ?? '';
+    if (sprite.isEmpty) {
+      return _PlaceholderFigure(
+          character: character, height: height, dimmed: dimmed);
+    }
+    return TweenAnimationBuilder<double>(
+      tween: Tween(end: dimmed ? 0.45 : 0.0),
+      duration: const Duration(milliseconds: 200),
+      builder: (context, shade, child) => ColorFiltered(
+        // Paints black over the drawing only (not its transparent parts).
+        colorFilter: ColorFilter.mode(
+          Color.fromRGBO(0, 0, 0, shade),
+          BlendMode.srcATop,
+        ),
+        child: child,
+      ),
+      child: Image.asset(
+        'assets/sprites/$sprite',
+        height: height,
+        width: height * spriteAspect,
+        fit: BoxFit.contain,
+        alignment: Alignment.bottomCenter,
+        filterQuality: FilterQuality.medium,
+        // A missing file falls back to the placeholder instead of crashing.
+        errorBuilder: (context, error, stack) => _PlaceholderFigure(
+            character: character, height: height, dimmed: dimmed),
+      ),
+    );
+  }
+}
+
+/// Coloured head-and-body silhouette with the character's initial, used
+/// when a character has no drawing.
+class _PlaceholderFigure extends StatelessWidget {
+  final Map<String, dynamic> character;
+  final double height;
+  final bool dimmed;
+
+  const _PlaceholderFigure({
+    required this.character,
+    required this.height,
+    required this.dimmed,
   });
 
   @override

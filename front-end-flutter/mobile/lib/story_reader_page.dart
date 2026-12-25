@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
@@ -174,9 +175,21 @@ class _StoryReaderPageState extends State<StoryReaderPage> {
             // ----- Stage: background + characters -----
             Expanded(
               child: LayoutBuilder(builder: (context, stage) {
-              // Sprites fill most of the stage, up to 260 px tall.
-              final spriteHeight =
-                  (stage.maxHeight * 0.9).clamp(80.0, 260.0).toDouble();
+              // Sprites fill most of the stage's height, up to 340 px. They
+              // also shrink to fit the screen's width so the drawings don't
+              // cover each other: measured from the art, two characters
+              // (left + right) need a stage 1.42 × as wide as they are tall,
+              // three (left + centre + right) need 1.9 ×.
+              final castSize = _cast.length;
+              final widthPerHeight = castSize >= 3
+                  ? 1.9
+                  : castSize == 2
+                      ? 1.42
+                      : spriteAspect;
+              final spriteHeight = math
+                  .min(stage.maxHeight * 0.9, stage.maxWidth / widthPerHeight)
+                  .clamp(80.0, 340.0)
+                  .toDouble();
               return Stack(
                 children: [
                   // Where the scene takes place
@@ -198,7 +211,7 @@ class _StoryReaderPageState extends State<StoryReaderPage> {
                           duration: const Duration(milliseconds: 200),
                           scale: member['key'] == _speakerKey ? 1.05 : 1.0,
                           alignment: Alignment.bottomCenter,
-                          child: PlaceholderSprite(
+                          child: CharacterSprite(
                             character: member as Map<String, dynamic>,
                             height: spriteHeight,
                             dimmed: member['key'] != _speakerKey,

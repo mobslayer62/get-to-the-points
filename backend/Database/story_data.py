@@ -7,8 +7,9 @@ are and how the chapters are set up. Character art is still placeholder.
 
 CHARACTERS  key -> how the character looks on screen
   name:   shown on the speaker tag
-  color:  placeholder sprite colour (hex), until real sprite images exist
-  sprite: image path for later (empty = draw the placeholder)
+  color:  name-tag colour (hex); also the placeholder figure's colour
+  sprite: image file in the app's assets/sprites/ folder
+          (front-end-flutter/mobile/assets/sprites/); empty = placeholder
 
 CHAPTERS    shown in the story list, in this order
   id:             stable key saved in StoryProgress (don't rename after release)
@@ -25,11 +26,11 @@ from .story_chapters import CHAPTER_1, CHAPTER_2, CHAPTER_3
 from .story_script import parse_script
 
 CHARACTERS = {
-    "me": {"name": "Me", "color": "#4A90D9", "sprite": ""},
-    "student": {"name": "Varsity Jacket Guy", "color": "#7B4FA0", "sprite": ""},
-    "roommate": {"name": "Roommate", "color": "#E0736A", "sprite": ""},
-    "classmate": {"name": "Classmate", "color": "#E39B2D", "sprite": ""},
-    "professor": {"name": "Professor", "color": "#5B6B78", "sprite": ""},
+    "me": {"name": "Me", "color": "#4A90D9", "sprite": "me.webp"},
+    "student": {"name": "Varsity Jacket Guy", "color": "#7B4FA0", "sprite": "student.webp"},
+    "roommate": {"name": "Roommate", "color": "#E0736A", "sprite": "roommate.webp"},
+    "classmate": {"name": "Classmate", "color": "#E39B2D", "sprite": "classmate.webp"},
+    "professor": {"name": "Professor", "color": "#5B6B78", "sprite": "professor.webp"},
 }
 
 POSITIONS = ("left", "center", "right")
